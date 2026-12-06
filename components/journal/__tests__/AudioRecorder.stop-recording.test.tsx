@@ -149,7 +149,9 @@ class MockAudioContext {
   createAnalyser = jest.fn(() => ({
     fftSize: 256,
     frequencyBinCount: 128,
-    getByteFrequencyData: jest.fn(),
+    smoothingTimeConstant: 0.3,
+    getByteFrequencyData: jest.fn((data: Uint8Array) => data.fill(0)),
+    getByteTimeDomainData: jest.fn((data: Uint8Array) => data.fill(128)),
   }))
   createMediaStreamSource = jest.fn(() => ({
     connect: jest.fn(),
@@ -207,6 +209,8 @@ describe('AudioRecorder - Stop Recording Regression Test', () => {
     jest.spyOn(global.window, 'MediaRecorder').mockImplementation(
       () => mockRecorder as any
     )
+    ;(global.window.MediaRecorder as unknown as { isTypeSupported: (type: string) => boolean }).isTypeSupported =
+      MockMediaRecorder.isTypeSupported
   })
 
   afterEach(() => {
@@ -227,7 +231,7 @@ describe('AudioRecorder - Stop Recording Regression Test', () => {
       )
 
       // Find and click the Record button
-      const recordButton = screen.getByTitle(/start recording|record/i)
+      const recordButton = screen.getByTitle('Start Recording')
       await act(async () => {
         fireEvent.click(recordButton)
         // Wait for getUserMedia to resolve
@@ -240,11 +244,11 @@ describe('AudioRecorder - Stop Recording Regression Test', () => {
 
       // Wait for recording state
       await waitFor(() => {
-        expect(screen.getByText(/recording/i)).toBeInTheDocument()
+        expect(screen.getByText('Recording...')).toBeInTheDocument()
       })
 
       // Find and click the Stop button
-      const stopButton = screen.getByTitle(/stop recording|stop/i)
+      const stopButton = screen.getByTitle('Stop Recording')
       
       // This should NOT throw an error
       await act(async () => {
@@ -285,17 +289,30 @@ describe('AudioRecorder - Stop Recording Regression Test', () => {
         jest.advanceTimersByTime(100)
       })
 
+      await act(async () => {
+        jest.advanceTimersByTime(400)
+      })
+
+      await act(async () => {
+        jest.advanceTimersByTime(1000)
+      })
+
       await waitFor(() => {
-        expect(screen.getByText(/recording/i)).toBeInTheDocument()
+        expect(screen.getByText('Recording...')).toBeInTheDocument()
       })
 
       // Verify health check interval was set up
       expect(mockRecorder.state).toBe('recording')
 
-      // Stop recording
-      const stopButton = screen.getByTitle(/stop recording|stop/i)
+      // Stop recording, then confirm save so the recorder actually finalizes
+      const stopButton = screen.getByTitle('Stop Recording')
       await act(async () => {
         fireEvent.click(stopButton)
+        jest.advanceTimersByTime(100)
+      })
+
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: 'Save recording' }))
         jest.advanceTimersByTime(100)
       })
 
@@ -323,19 +340,30 @@ describe('AudioRecorder - Stop Recording Regression Test', () => {
         await waitFor(() => {
           expect(mockGetUserMedia).toHaveBeenCalled()
         })
-        // Advance timers to allow chunks to be generated
+        jest.advanceTimersByTime(100)
+      })
+
+      await act(async () => {
         jest.advanceTimersByTime(1500)
       })
 
-      await waitFor(() => {
-        expect(screen.getByText(/recording/i)).toBeInTheDocument()
+      await act(async () => {
+        jest.advanceTimersByTime(1000)
       })
 
-      // Stop recording
-      const stopButton = screen.getByTitle(/stop recording|stop/i)
+      await waitFor(() => {
+        expect(screen.getByText('Recording...')).toBeInTheDocument()
+      })
+
+      // Stop recording and save
+      const stopButton = screen.getByTitle('Stop Recording')
       await act(async () => {
         fireEvent.click(stopButton)
         jest.advanceTimersByTime(200)
+      })
+
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: 'Save recording' }))
       })
 
       // Wait for blob creation and callback
@@ -370,20 +398,31 @@ describe('AudioRecorder - Stop Recording Regression Test', () => {
         await waitFor(() => {
           expect(mockGetUserMedia).toHaveBeenCalled()
         })
-        // Simulate multiple chunks being received
+        jest.advanceTimersByTime(100)
+      })
+
+      await act(async () => {
         jest.advanceTimersByTime(3000)
       })
 
-      await waitFor(() => {
-        expect(screen.getByText(/recording/i)).toBeInTheDocument()
+      await act(async () => {
+        jest.advanceTimersByTime(1000)
       })
 
-      // Stop recording
-      const stopButton = screen.getByTitle(/stop recording|stop/i)
+      await waitFor(() => {
+        expect(screen.getByText('Recording...')).toBeInTheDocument()
+      })
+
+      // Stop recording and save
+      const stopButton = screen.getByTitle('Stop Recording')
       
       await act(async () => {
         fireEvent.click(stopButton)
         jest.advanceTimersByTime(200)
+      })
+
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: 'Save recording' }))
       })
 
       // Verify completion callback was called
@@ -432,17 +471,21 @@ describe('AudioRecorder - Stop Recording Regression Test', () => {
       })
 
       await waitFor(() => {
-        expect(screen.getByText(/recording/i)).toBeInTheDocument()
+        expect(screen.getByText('Recording...')).toBeInTheDocument()
       })
 
-      // Stop recording - should not throw even with no chunks
-      const stopButton = screen.getByTitle(/stop recording|stop/i)
+      // Stop recording with no captured audio, then try to save
+      const stopButton = screen.getByTitle('Stop Recording')
       
       await act(async () => {
         expect(() => {
           fireEvent.click(stopButton)
         }).not.toThrow()
         jest.advanceTimersByTime(200)
+      })
+
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: 'Save recording' }))
       })
 
       // Should show error message but not crash
@@ -456,40 +499,46 @@ describe('AudioRecorder - Stop Recording Regression Test', () => {
     it('should clear health check interval when stopping recording', async () => {
       const clearIntervalSpy = jest.spyOn(global, 'clearInterval')
 
-      render(
-        <AudioRecorder
-          onRecordingComplete={onRecordingComplete}
-          onCancel={onCancel}
-        />
-      )
+      try {
+        render(
+          <AudioRecorder
+            onRecordingComplete={onRecordingComplete}
+            onCancel={onCancel}
+          />
+        )
 
-      // Start recording
-      const recordButton = screen.getByTitle('Start Recording')
-      await act(async () => {
-        fireEvent.click(recordButton)
-        await waitFor(() => {
-          expect(mockGetUserMedia).toHaveBeenCalled()
+        // Start recording
+        const recordButton = screen.getByTitle('Start Recording')
+        await act(async () => {
+          fireEvent.click(recordButton)
+          await waitFor(() => {
+            expect(mockGetUserMedia).toHaveBeenCalled()
+          })
+          jest.advanceTimersByTime(100)
         })
-        jest.advanceTimersByTime(100)
-      })
 
-      await waitFor(() => {
-        expect(screen.getByText(/recording/i)).toBeInTheDocument()
-      })
+        await act(async () => {
+          jest.advanceTimersByTime(400)
+        })
 
-      // Stop recording
-      const stopButton = screen.getByTitle(/stop recording|stop/i)
-      await act(async () => {
-        fireEvent.click(stopButton)
-        jest.advanceTimersByTime(200)
-      })
+        await waitFor(() => {
+          expect(screen.getByText('Recording...')).toBeInTheDocument()
+        })
 
-      // Verify clearInterval was called (for health check cleanup)
-      await waitFor(() => {
-        expect(clearIntervalSpy).toHaveBeenCalled()
-      }, { timeout: 1000 })
+        // Stop recording
+        const stopButton = screen.getByTitle('Stop Recording')
+        await act(async () => {
+          fireEvent.click(stopButton)
+          jest.advanceTimersByTime(200)
+        })
 
-      clearIntervalSpy.mockRestore()
+        // Verify clearInterval was called (for health check cleanup)
+        await waitFor(() => {
+          expect(clearIntervalSpy).toHaveBeenCalled()
+        }, { timeout: 1000 })
+      } finally {
+        clearIntervalSpy.mockRestore()
+      }
     })
   })
 
@@ -525,19 +574,279 @@ describe('AudioRecorder - Stop Recording Regression Test', () => {
       })
 
       await waitFor(() => {
-        expect(screen.getByText(/recording/i)).toBeInTheDocument()
+        expect(screen.getByText('Recording...')).toBeInTheDocument()
       })
 
-      // Stop recording - should handle error gracefully
-      const stopButton = screen.getByTitle(/stop recording|stop/i)
+      // Saving finalizes the recorder; a throwing stop() must stay inside the recorder
+      const stopButton = screen.getByTitle('Stop Recording')
+      await act(async () => {
+        fireEvent.click(stopButton)
+      })
+
       await act(async () => {
         expect(() => {
-          fireEvent.click(stopButton)
+          fireEvent.click(screen.getByRole('button', { name: 'Save recording' }))
         }).not.toThrow()
         jest.advanceTimersByTime(200)
       })
 
       consoleErrorSpy.mockRestore()
+    })
+  })
+
+  describe('Stop recording confirmation', () => {
+    async function startRecording() {
+      const recordButton = screen.getByTitle('Start Recording')
+      await act(async () => {
+        fireEvent.click(recordButton)
+        await waitFor(() => {
+          expect(mockGetUserMedia).toHaveBeenCalled()
+        })
+        jest.advanceTimersByTime(400)
+      })
+      await waitFor(() => {
+        expect(screen.getByText(/recording\.\.\./i)).toBeInTheDocument()
+      })
+    }
+
+    it('pauses and asks to save, discard, or resume when Stop is clicked', async () => {
+      render(
+        <AudioRecorder
+          onRecordingComplete={onRecordingComplete}
+          onCancel={onCancel}
+        />
+      )
+
+      await startRecording()
+
+      await act(async () => {
+        fireEvent.click(screen.getByTitle('Stop Recording'))
+        jest.advanceTimersByTime(600)
+      })
+
+      expect(screen.getByRole('dialog', { name: /save this recording/i })).toBeInTheDocument()
+      expect(screen.getByRole('button', { name: 'Save recording' })).toBeInTheDocument()
+      expect(screen.getByRole('button', { name: 'Discard' })).toBeInTheDocument()
+      expect(screen.getByRole('button', { name: 'Resume recording' })).toBeInTheDocument()
+      expect(onRecordingComplete).not.toHaveBeenCalled()
+      expect(onCancel).not.toHaveBeenCalled()
+      expect(mockRecorder.state).toBe('paused')
+      expect(screen.queryByText(/recording stopped unexpectedly/i)).not.toBeInTheDocument()
+    })
+
+    it('continues the same take when Resume recording is chosen', async () => {
+      render(
+        <AudioRecorder
+          onRecordingComplete={onRecordingComplete}
+          onCancel={onCancel}
+        />
+      )
+
+      await startRecording()
+
+      await act(async () => {
+        fireEvent.click(screen.getByTitle('Stop Recording'))
+      })
+
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: 'Resume recording' }))
+      })
+
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+      expect(mockRecorder.state).toBe('recording')
+      expect(screen.getByText(/recording\.\.\./i)).toBeInTheDocument()
+      expect(onRecordingComplete).not.toHaveBeenCalled()
+      expect(onCancel).not.toHaveBeenCalled()
+    })
+
+    it('returns to a paused take when Stop was pressed while already paused', async () => {
+      render(
+        <AudioRecorder
+          onRecordingComplete={onRecordingComplete}
+          onCancel={onCancel}
+        />
+      )
+
+      await startRecording()
+
+      await act(async () => {
+        fireEvent.click(screen.getByTitle('Pause Recording'))
+      })
+
+      await act(async () => {
+        fireEvent.click(screen.getByTitle('Stop Recording'))
+      })
+
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: 'Resume recording' }))
+      })
+
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+      expect(mockRecorder.state).toBe('paused')
+      expect(screen.getByText(/^paused$/i)).toBeInTheDocument()
+    })
+
+    it('discards the take and leaves the recorder', async () => {
+      render(
+        <AudioRecorder
+          onRecordingComplete={onRecordingComplete}
+          onCancel={onCancel}
+        />
+      )
+
+      await startRecording()
+      jest.advanceTimersByTime(500)
+
+      await act(async () => {
+        fireEvent.click(screen.getByTitle('Stop Recording'))
+      })
+
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: 'Discard' }))
+      })
+
+      expect(onCancel).toHaveBeenCalledTimes(1)
+      expect(onRecordingComplete).not.toHaveBeenCalled()
+      expect(mockRecorder.state).toBe('inactive')
+    })
+
+    it('saves the recording when Save recording is chosen', async () => {
+      render(
+        <AudioRecorder
+          onRecordingComplete={onRecordingComplete}
+          onCancel={onCancel}
+        />
+      )
+
+      await startRecording()
+
+      await act(async () => {
+        jest.advanceTimersByTime(1000)
+        fireEvent.click(screen.getByTitle('Stop Recording'))
+      })
+
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: 'Save recording' }))
+      })
+
+      await waitFor(() => {
+        expect(onRecordingComplete).toHaveBeenCalledWith(expect.any(Blob), expect.any(Number))
+      })
+      expect(onCancel).not.toHaveBeenCalled()
+      const blob = onRecordingComplete.mock.calls[0][0] as Blob
+      expect(blob.size).toBeGreaterThan(0)
+    })
+
+    it('keeps the take when Escape is pressed', async () => {
+      render(
+        <AudioRecorder
+          onRecordingComplete={onRecordingComplete}
+          onCancel={onCancel}
+        />
+      )
+
+      await startRecording()
+
+      await act(async () => {
+        fireEvent.click(screen.getByTitle('Stop Recording'))
+      })
+
+      await act(async () => {
+        fireEvent.keyDown(window, { key: 'Escape' })
+      })
+
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+      expect(mockRecorder.state).toBe('recording')
+      expect(onCancel).not.toHaveBeenCalled()
+    })
+
+    it('opens the same choice when Cancel is clicked during a take', async () => {
+      render(
+        <AudioRecorder
+          onRecordingComplete={onRecordingComplete}
+          onCancel={onCancel}
+        />
+      )
+
+      await startRecording()
+
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+      })
+
+      expect(screen.getByRole('dialog', { name: /save this recording/i })).toBeInTheDocument()
+      expect(onCancel).not.toHaveBeenCalled()
+      expect(mockRecorder.state).toBe('paused')
+    })
+
+    it('leaves immediately when Cancel is clicked before recording starts', async () => {
+      render(
+        <AudioRecorder
+          onRecordingComplete={onRecordingComplete}
+          onCancel={onCancel}
+        />
+      )
+
+      fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+      expect(onCancel).toHaveBeenCalledTimes(1)
+    })
+
+    it('shows an error and keeps the choice when Save is clicked with no audio', async () => {
+      const noChunkRecorder = new MockMediaRecorder()
+      noChunkRecorder.start = jest.fn(() => {
+        noChunkRecorder.state = 'recording'
+      })
+
+      jest.spyOn(global.window, 'MediaRecorder').mockImplementation(
+        () => noChunkRecorder as any
+      )
+
+      render(
+        <AudioRecorder
+          onRecordingComplete={onRecordingComplete}
+          onCancel={onCancel}
+        />
+      )
+
+      await startRecording()
+
+      await act(async () => {
+        fireEvent.click(screen.getByTitle('Stop Recording'))
+      })
+
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: 'Save recording' }))
+      })
+
+      expect(screen.getByText(/no audio data/i)).toBeInTheDocument()
+      expect(onRecordingComplete).not.toHaveBeenCalled()
+      expect(screen.getByRole('dialog', { name: /save this recording/i })).toBeInTheDocument()
+      expect(noChunkRecorder.state).toBe('paused')
+    })
+
+    it('offers only save and discard when the recording reaches its limit', async () => {
+      render(
+        <AudioRecorder
+          onRecordingComplete={onRecordingComplete}
+          onCancel={onCancel}
+          maxDuration={2}
+        />
+      )
+
+      await startRecording()
+
+      await act(async () => {
+        jest.advanceTimersByTime(2500)
+      })
+
+      expect(screen.getByRole('dialog', { name: /save this recording/i })).toBeInTheDocument()
+      expect(screen.getByRole('button', { name: 'Save recording' })).toBeInTheDocument()
+      expect(screen.getByRole('button', { name: 'Discard' })).toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: 'Resume recording' })).not.toBeInTheDocument()
+      expect(mockRecorder.state).toBe('inactive')
+      expect(onRecordingComplete).not.toHaveBeenCalled()
     })
   })
 })

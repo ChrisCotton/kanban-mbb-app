@@ -10,6 +10,10 @@ interface AudioRecorderProps {
 }
 
 type RecordingState = 'idle' | 'recording' | 'paused' | 'stopped' | 'playing'
+type StopDecision = {
+  mode: 'choice' | 'limit'
+  returnTo: 'recording' | 'paused'
+}
 
 const AudioRecorder: React.FC<AudioRecorderProps> = ({
   onRecordingComplete,
@@ -25,6 +29,8 @@ const AudioRecorder: React.FC<AudioRecorderProps> = ({
   const [error, setError] = useState<string | null>(null)
   const [volume, setVolume] = useState(0)
   const [hasDetectedAudio, setHasDetectedAudio] = useState(false)
+  const [stopDecision, setStopDecision] = useState<StopDecision | null>(null)
+  const [isSaving, setIsSaving] = useState(false)
 
   // Refs
   const mediaRecorderRef = useRef<MediaRecorder | null>(null)
@@ -37,6 +43,10 @@ const AudioRecorder: React.FC<AudioRecorderProps> = ({
   const analyserRef = useRef<AnalyserNode | null>(null)
   const blobCreatedRef = useRef<boolean>(false)
   const healthCheckIntervalRef = useRef<NodeJS.Timeout | null>(null)
+  const limitHandledRef = useRef(false)
+  const isSavingRef = useRef(false)
+  const isMountedRef = useRef(true)
+  const resetRecordingRef = useRef<() => void>(() => {})
 
   // Check browser support
   useEffect(() => {
@@ -83,18 +93,9 @@ const AudioRecorder: React.FC<AudioRecorderProps> = ({
       clearInterval(intervalRef.current)
     }
     intervalRef.current = setInterval(() => {
-      setDuration(prev => {
-        const newDuration = prev + 1
-        if (newDuration >= maxDuration) {
-          // Use the ref to call stopRecording to avoid closure issues
-          if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
-            mediaRecorderRef.current.stop()
-          }
-        }
-        return newDuration
-      })
+      setDuration(prev => prev + 1)
     }, 1000)
-  }, [maxDuration])
+  }, [])
 
   const stopTimer = useCallback(() => {
     if (intervalRef.current) {
@@ -188,6 +189,8 @@ const AudioRecorder: React.FC<AudioRecorderProps> = ({
   const startRecording = useCallback(async () => {
     try {
       setError(null)
+      limitHandledRef.current = false
+      setStopDecision(null)
       setRecordingState('recording') // Set state immediately for visual feedback
       console.log('🎤 Starting recording...')
       
@@ -466,6 +469,11 @@ const AudioRecorder: React.FC<AudioRecorderProps> = ({
         healthCheckIntervalRef.current = setInterval(() => {
           healthCheckCount++
           
+          // Paused is an intentional hold while the save / discard / resume choice is open.
+          if (mediaRecorderRef.current?.state === 'paused') {
+            return
+          }
+
           // Check MediaRecorder state
           if (mediaRecorderRef.current?.state !== 'recording') {
             console.error('❌ MediaRecorder stopped unexpectedly, state:', mediaRecorderRef.current?.state)
@@ -814,6 +822,9 @@ const AudioRecorder: React.FC<AudioRecorderProps> = ({
     
     // Clear chunks
     chunksRef.current = []
+    setStopDecision(null)
+    setIsSaving(false)
+    isSavingRef.current = false
     console.log('✅ Recording reset complete')
   }, [stopTimer, audioUrl])
 
@@ -851,6 +862,158 @@ const AudioRecorder: React.FC<AudioRecorderProps> = ({
     }
   }, [audioBlob, audioUrl, duration, onRecordingComplete, getSupportedMimeType])
 
+  const openStopPrompt = useCallback(() => {
+    if (stopDecision) return
+    if (recordingState !== 'recording' && recordingState !== 'paused') return
+
+    const returnTo = recordingState
+    if (recordingState === 'recording' && mediaRecorderRef.current?.state === 'recording') {
+      try {
+        mediaRecorderRef.current.pause()
+      } catch (err) {
+        console.error('Error pausing recording:', err)
+      }
+      stopTimer()
+      if (animationFrameRef.current) {
+        cancelAnimationFrame(animationFrameRef.current)
+        animationFrameRef.current = null
+      }
+      setVolume(0)
+      setRecordingState('paused')
+    }
+
+    setStopDecision({ mode: 'choice', returnTo })
+  }, [recordingState, stopDecision, stopTimer])
+
+  const resumeFromDecision = useCallback(() => {
+    if (!stopDecision || stopDecision.mode !== 'choice' || isSavingRef.current) return
+    const returnTo = stopDecision.returnTo
+    setStopDecision(null)
+
+    if (returnTo === 'recording' && mediaRecorderRef.current?.state === 'paused') {
+      try {
+        mediaRecorderRef.current.resume()
+      } catch (err) {
+        console.error('Error resuming recording:', err)
+        setError('Could not resume recording. Please try again.')
+        return
+      }
+      setRecordingState('recording')
+      startTimer()
+      visualizeAudio()
+    }
+  }, [stopDecision, startTimer, visualizeAudio])
+
+  const discardRecording = useCallback(() => {
+    if (isSavingRef.current) return
+    setStopDecision(null)
+    resetRecording()
+    onCancel()
+  }, [resetRecording, onCancel])
+
+  const confirmSave = useCallback(() => {
+    if (isSavingRef.current) return
+
+    const chunkSize = chunksRef.current.reduce((sum, chunk) => sum + chunk.size, 0)
+    const existingBlob = audioBlob && audioBlob.size > 0 ? audioBlob : null
+    if (!existingBlob && chunkSize === 0) {
+      setError('Cannot save: No audio data recorded. Please record audio before saving.')
+      return
+    }
+
+    isSavingRef.current = true
+    setIsSaving(true)
+
+    if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+      stopRecording()
+    }
+
+    let blobToSave = existingBlob
+    if (!blobToSave || blobToSave.size === 0) {
+      const mimeType = getSupportedMimeType() || 'audio/webm'
+      const chunks = chunksRef.current.filter((chunk) => chunk.size > 0)
+      blobToSave = chunks.length > 0 ? new Blob(chunks, { type: mimeType }) : null
+    }
+
+    if (!blobToSave || blobToSave.size === 0) {
+      isSavingRef.current = false
+      setIsSaving(false)
+      setError('Cannot save: No audio data recorded. Please record audio before saving.')
+      return
+    }
+
+    try {
+      const pending = onRecordingComplete(blobToSave, duration) as void | Promise<void>
+      Promise.resolve(pending)
+        .catch((err) => {
+          console.error('Error saving recording:', err)
+          setError('Could not save this recording. Please try again.')
+        })
+        .finally(() => {
+          isSavingRef.current = false
+          if (isMountedRef.current) setIsSaving(false)
+        })
+    } catch (err) {
+      console.error('Error saving recording:', err)
+      isSavingRef.current = false
+      setIsSaving(false)
+      setError('Could not save this recording. Please try again.')
+    }
+  }, [audioBlob, stopRecording, getSupportedMimeType, onRecordingComplete, duration])
+
+  const finalizeAtLimit = useCallback(() => {
+    if (limitHandledRef.current) return
+    if (recordingState !== 'recording' && recordingState !== 'paused') return
+
+    limitHandledRef.current = true
+    stopTimer()
+
+    const recorder = mediaRecorderRef.current
+    if (recorder && recorder.state !== 'inactive') {
+      try {
+        if (recorder.state === 'recording') {
+          try {
+            recorder.requestData()
+          } catch (requestErr) {
+            console.warn('Could not request final data chunk at limit:', requestErr)
+          }
+        }
+        recorder.stop()
+      } catch (err) {
+        console.error('Error stopping at duration limit:', err)
+        createBlobFromChunks()
+        setRecordingState('stopped')
+      }
+    }
+
+    setVolume(0)
+    if (animationFrameRef.current) {
+      cancelAnimationFrame(animationFrameRef.current)
+      animationFrameRef.current = null
+    }
+    setStopDecision({ mode: 'limit', returnTo: 'recording' })
+  }, [recordingState, stopTimer, createBlobFromChunks])
+
+  useEffect(() => {
+    if (duration >= maxDuration && (recordingState === 'recording' || recordingState === 'paused')) {
+      finalizeAtLimit()
+    }
+  }, [duration, maxDuration, recordingState, finalizeAtLimit])
+
+  useEffect(() => {
+    if (!stopDecision || stopDecision.mode !== 'choice') return
+
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault()
+        resumeFromDecision()
+      }
+    }
+
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [stopDecision, resumeFromDecision])
+
   // Debug: Log state changes
   useEffect(() => {
     console.log('🔄 Recording state changed to:', recordingState, 'MediaRecorder state:', mediaRecorderRef.current?.state)
@@ -881,10 +1044,14 @@ const AudioRecorder: React.FC<AudioRecorderProps> = ({
     }
   }, [recordingState, audioBlob, getSupportedMimeType])
 
-  // Clean up on unmount
+  // Clean up only when the recorder leaves the screen.
+  // resetRecording changes when the audio URL is created, and re-running this
+  // effect on that change was wiping a take the moment Stop finalized it.
+  resetRecordingRef.current = resetRecording
   useEffect(() => {
     return () => {
-      resetRecording()
+      isMountedRef.current = false
+      resetRecordingRef.current()
       if (audioContextRef.current) {
         try {
           if (audioContextRef.current.state !== 'closed') {
@@ -896,7 +1063,7 @@ const AudioRecorder: React.FC<AudioRecorderProps> = ({
         audioContextRef.current = null
       }
     }
-  }, [resetRecording])
+  }, [])
 
   // Format duration
   const formatDuration = (seconds: number) => {
@@ -1130,7 +1297,7 @@ const AudioRecorder: React.FC<AudioRecorderProps> = ({
               </div>
               <div className="flex flex-col items-center">
                 <button
-                  onClick={stopRecording}
+                  onClick={openStopPrompt}
                   className="bg-gray-600 hover:bg-gray-700 text-white p-5 rounded-full transition-all transform hover:scale-105 shadow-lg"
                   title="Stop Recording"
                 >
@@ -1159,7 +1326,7 @@ const AudioRecorder: React.FC<AudioRecorderProps> = ({
               </div>
               <div className="flex flex-col items-center">
                 <button
-                  onClick={stopRecording}
+                  onClick={openStopPrompt}
                   className="bg-gray-600 hover:bg-gray-700 text-white p-5 rounded-full transition-all transform hover:scale-105 shadow-lg"
                   title="Stop Recording"
                 >
@@ -1214,6 +1381,10 @@ const AudioRecorder: React.FC<AudioRecorderProps> = ({
       <div className="flex items-center justify-between">
         <button
           onClick={() => {
+            if (recordingState === 'recording' || recordingState === 'paused') {
+              openStopPrompt()
+              return
+            }
             console.log('🚫 Cancel clicked, resetting recording...')
             resetRecording()
             onCancel()
@@ -1225,13 +1396,23 @@ const AudioRecorder: React.FC<AudioRecorderProps> = ({
         
         <button
           onClick={handleSave}
-          disabled={!audioBlob && chunksRef.current.length === 0}
+          disabled={recordingState === 'recording' || recordingState === 'paused' || (!audioBlob && chunksRef.current.length === 0)}
           className={`px-6 py-2 rounded-lg font-medium transition-colors ${
+            recordingState !== 'recording' &&
+            recordingState !== 'paused' &&
             (audioBlob || chunksRef.current.length > 0)
               ? 'bg-blue-500 hover:bg-blue-600 text-white'
               : 'bg-gray-300 text-gray-500 cursor-not-allowed'
           }`}
-          title={audioBlob ? 'Save recording' : chunksRef.current.length > 0 ? 'Save recording (will create from chunks)' : 'No recording available'}
+          title={
+            recordingState === 'recording' || recordingState === 'paused'
+              ? 'Stop recording to choose what to do with this take'
+              : audioBlob
+                ? 'Save recording'
+                : chunksRef.current.length > 0
+                  ? 'Save recording (will create from chunks)'
+                  : 'No recording available'
+          }
         >
           Save Recording
         </button>
@@ -1243,6 +1424,61 @@ const AudioRecorder: React.FC<AudioRecorderProps> = ({
         onEnded={handleAudioEnded}
         className="hidden"
       />
+
+      {stopDecision && (
+        <div
+          className="fixed inset-0 z-[90] flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm"
+          data-testid="stop-decision-backdrop"
+          onClick={() => {
+            if (stopDecision.mode === 'choice') resumeFromDecision()
+          }}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="stop-decision-title"
+            className="bg-slate-900 border border-white/20 rounded-xl shadow-xl max-w-md w-full p-6 text-left"
+            onClick={(event) => event.stopPropagation()}
+          >
+            <h3 id="stop-decision-title" className="text-lg font-semibold text-white mb-2">
+              Save this recording?
+            </h3>
+            <p className="text-white/70 mb-6">
+              {stopDecision.mode === 'limit'
+                ? `This recording reached the ${formatDuration(maxDuration)} limit. Save it as a journal entry or discard it.`
+                : `You have ${formatDuration(duration)} of audio. Save it as a journal entry, discard it, or keep recording.`}
+            </p>
+            <div className="flex flex-wrap justify-end gap-3">
+              {stopDecision.mode === 'choice' && (
+                <button
+                  type="button"
+                  onClick={resumeFromDecision}
+                  disabled={isSaving}
+                  className="px-4 py-2 text-sm font-medium text-white bg-white/10 border border-white/20 rounded-lg hover:bg-white/20 disabled:opacity-50"
+                >
+                  Resume recording
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={discardRecording}
+                disabled={isSaving}
+                className="px-4 py-2 text-sm font-medium text-white bg-red-600 rounded-lg hover:bg-red-700 disabled:opacity-50"
+              >
+                Discard
+              </button>
+              <button
+                type="button"
+                onClick={confirmSave}
+                disabled={isSaving}
+                className="px-4 py-2 text-sm font-medium text-white bg-blue-500 rounded-lg hover:bg-blue-600 disabled:opacity-50"
+              >
+                {isSaving ? 'Saving...' : 'Save recording'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   )
 }
