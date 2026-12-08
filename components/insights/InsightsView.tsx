@@ -73,6 +73,9 @@ export default function InsightsView() {
   const [reportDraft, setReportDraft] = useState<ReportDraft | null>(null)
   const [savingReport, setSavingReport] = useState(false)
   const [reportError, setReportError] = useState<string | null>(null)
+  const [reportDirty, setReportDirty] = useState(false)
+  const [reportSaved, setReportSaved] = useState(false)
+  const savedReportRefresh = React.useRef(false)
   const [newGoalTitle, setNewGoalTitle] = useState('')
   const [newGoalDescription, setNewGoalDescription] = useState('')
   const [addGoalError, setAddGoalError] = useState<string | null>(null)
@@ -100,7 +103,19 @@ export default function InsightsView() {
   useEffect(() => {
     setReportDraft(payload?.report ? draftFromReport(payload.report) : null)
     setReportError(null)
+    if (savedReportRefresh.current) {
+      savedReportRefresh.current = false
+      return
+    }
+    setReportDirty(false)
+    setReportSaved(false)
   }, [payload?.report])
+
+  const changeDraft = (next: ReportDraft) => {
+    setReportDraft(next)
+    setReportDirty(true)
+    setReportSaved(false)
+  }
 
   const generate = async () => {
     setGenerating(true)
@@ -176,6 +191,9 @@ export default function InsightsView() {
       })
       const body = await response.json()
       if (!response.ok) throw new Error(body.error || 'Failed to save insight report')
+      savedReportRefresh.current = true
+      setReportSaved(true)
+      setReportDirty(false)
       setPayload((current) => current ? { ...current, report: body.data } : current)
     } catch (saveError: any) {
       setReportError(saveError.message || 'Failed to save insight report')
@@ -334,7 +352,7 @@ export default function InsightsView() {
                 <textarea
                   aria-label="Summary"
                   value={editing.summary}
-                  onChange={(event) => setReportDraft({ ...editing, summary: event.target.value })}
+                  onChange={(event) => changeDraft({ ...editing, summary: event.target.value })}
                   className="mt-1 w-full rounded-lg border border-white/20 bg-white/10 px-3 py-2 text-white"
                   rows={4}
                 />
@@ -351,7 +369,7 @@ export default function InsightsView() {
                           onChange={(event) => {
                             const themes = editing.themes.slice()
                             themes[index] = { ...theme, name: event.target.value }
-                            setReportDraft({ ...editing, themes })
+                            changeDraft({ ...editing, themes })
                           }}
                           className="w-full rounded-lg border border-white/20 bg-white/10 px-3 py-2 text-white"
                         />
@@ -362,14 +380,14 @@ export default function InsightsView() {
                           onChange={(event) => {
                             const themes = editing.themes.slice()
                             themes[index] = { ...theme, description: event.target.value }
-                            setReportDraft({ ...editing, themes })
+                            changeDraft({ ...editing, themes })
                           }}
                           className="w-full resize-y rounded-lg border border-white/20 bg-white/10 px-3 py-2 text-white text-sm"
                         />
                       </div>
                       <button
                         type="button"
-                        onClick={() => setReportDraft({
+                        onClick={() => changeDraft({
                           ...editing,
                           themes: editing.themes.filter((_, themeIndex) => themeIndex !== index),
                         })}
@@ -382,7 +400,7 @@ export default function InsightsView() {
                 </div>
                 <button
                   type="button"
-                  onClick={() => setReportDraft({
+                  onClick={() => changeDraft({
                     ...editing,
                     themes: [...editing.themes, { name: '', description: '' }],
                   })}
@@ -395,29 +413,31 @@ export default function InsightsView() {
                 label="Patterns"
                 items={editing.patterns}
                 rows={3}
-                onChange={(patterns) => setReportDraft({ ...editing, patterns })}
+                onChange={(patterns) => changeDraft({ ...editing, patterns })}
               />
               <EditableStringList
                 label="Recommendations"
                 items={editing.recommendations}
                 rows={3}
-                onChange={(recommendations) => setReportDraft({ ...editing, recommendations })}
+                onChange={(recommendations) => changeDraft({ ...editing, recommendations })}
               />
               {reportError && <p className="text-red-200 text-sm">{reportError}</p>}
               <div className="flex gap-2">
                 <button
                   type="button"
                   onClick={saveReport}
-                  disabled={savingReport}
+                  disabled={savingReport || !reportDirty}
                   className="px-3 py-1.5 rounded-lg bg-blue-500 text-white text-sm disabled:opacity-50"
                 >
-                  {savingReport ? 'Saving...' : 'Save report'}
+                  {savingReport ? 'Saving...' : reportSaved ? 'Saved' : 'Save report'}
                 </button>
                 <button
                   type="button"
                   onClick={() => {
                     setReportDraft(draftFromReport(report))
                     setReportError(null)
+                    setReportDirty(false)
+                    setReportSaved(false)
                   }}
                   className="px-3 py-1.5 rounded-lg bg-white/10 text-white text-sm"
                 >
