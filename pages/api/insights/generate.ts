@@ -2,7 +2,7 @@ import type { NextApiRequest, NextApiResponse } from 'next'
 import { getApiSupabaseClient } from '../../../lib/supabase-api'
 import { selectEligibleEntries, type JournalEntryForInsights } from '../../../lib/insights/eligibility'
 import { isSupportedProvider, resolveInsightApiKey } from '../../../lib/insights/keys'
-import { parseInsightResponse } from '../../../lib/insights/parse-insight'
+import { parseInsightResponse, type InsightPayload } from '../../../lib/insights/parse-insight'
 import { buildInsightPrompt, requestInsightText } from '../../../lib/insights/providers'
 import { parseWindowDays, requireSessionUser } from '../../../lib/insights/session'
 
@@ -75,7 +75,7 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
 
   const prompt = buildInsightPrompt(selected)
   let lastError = 'Model returned invalid JSON'
-  let payload = null
+  let payload: InsightPayload | null = null
 
   for (let attempt = 0; attempt < 2; attempt += 1) {
     try {
