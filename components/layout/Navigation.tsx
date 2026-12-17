@@ -34,49 +34,53 @@ const Navigation: React.FC<NavigationProps> = ({ className = '' }) => {
   
   // Load user and profile picture
   useEffect(() => {
+    let cancelled = false
+
+    const loadAvatar = (userId: string) => {
+      void (async () => {
+        const { data: profile } = await supabase
+          .from('user_profile')
+          .select('avatar_url')
+          .eq('user_id', userId)
+          .single()
+        if (cancelled) return
+        setAvatarUrl(profile?.avatar_url ?? null)
+      })()
+    }
+
     const loadUser = async () => {
       try {
         const user = await getClientAuthUserForPageLoad()
-        if (user) {
-          setUser(user)
-          const { data: profile } = await supabase
-            .from('user_profile')
-            .select('avatar_url')
-            .eq('user_id', user.id)
-            .single()
-
-          if (profile?.avatar_url) {
-            setAvatarUrl(profile.avatar_url)
-          }
-        }
+        if (cancelled || !user) return
+        setUser(user)
+        loadAvatar(user.id)
       } catch {
         /* cold-start auth races — onAuthStateChange will refill */
       }
     }
     void loadUser()
 
-    // Listen for auth changes
-    const { data: { subscription } } = supabase.auth.onAuthStateChange(async (event, session) => {
-      if (session?.user) {
-        setUser(session.user)
-        const { data: profile } = await supabase
-          .from('user_profile')
-          .select('avatar_url')
-          .eq('user_id', session.user.id)
-          .single()
-        
-        if (profile?.avatar_url) {
-          setAvatarUrl(profile.avatar_url)
-        } else {
-          setAvatarUrl(null)
-        }
-      } else {
+    // Listen for auth changes. Do not await Supabase calls in this callback:
+    // the client holds its process lock until the callback returns, and a query
+    // from here calls getSession() on that same lock and never finishes.
+    // Category loads then stay on "Loading..." for the rest of the tab.
+    const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, session) => {
+      if (!session?.user) {
         setUser(null)
         setAvatarUrl(null)
+        return
       }
+      const nextUser = session.user
+      setUser(nextUser)
+      setTimeout(() => {
+        if (!cancelled) loadAvatar(nextUser.id)
+      }, 0)
     })
 
-    return () => subscription.unsubscribe()
+    return () => {
+      cancelled = true
+      subscription.unsubscribe()
+    }
   }, [])
   
   const handleToggleClick = () => {

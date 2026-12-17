@@ -5,7 +5,30 @@
 
 import { useState, useEffect, useCallback, useRef } from 'react'
 import { supabase } from '../lib/supabase'
+import { getClientAccessToken } from '../lib/get-client-access-token'
 import { isAbortLikeError } from '../lib/is-abort-error'
+
+/** Auth lookup must not wait out the 60s process-lock timeout. */
+const AUTH_TIMEOUT_MS = 8_000
+const FETCH_TIMEOUT_MS = 20_000
+
+function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const id = setTimeout(() => {
+      reject(Object.assign(new Error('Timed out loading categories'), { name: 'AbortError' }))
+    }, ms)
+    promise.then(
+      (value) => {
+        clearTimeout(id)
+        resolve(value)
+      },
+      (error) => {
+        clearTimeout(id)
+        reject(error)
+      }
+    )
+  })
+}
 
 export interface Category {
   id: string
@@ -65,9 +88,15 @@ export function useCategories(): UseCategoriesReturn {
   // Keep track of active requests to prevent race conditions
   const loadingRef = useRef<AbortController | null>(null)
   const hasLoadedRef = useRef<boolean>(false)
+  const requestIdRef = useRef(0)
+  const categoriesCountRef = useRef(0)
+  categoriesCountRef.current = categories.length
   
   /**
-   * Load categories from API
+   * Load categories from API.
+   * Reads the access token from storage first. auth.getSession() waits on the
+   * process lock, and that lock is held while auth callbacks run — so a direct
+   * getSession() here never resolves and the selector stays on "Loading...".
    */
   const loadCategories = useCallback(async () => {
     // Prevent duplicate loads (but allow if previous load was aborted)
@@ -81,21 +110,24 @@ export function useCategories(): UseCategoriesReturn {
       loadingRef.current.abort()
     }
     
+    const requestId = ++requestIdRef.current
     const controller = new AbortController()
     loadingRef.current = controller
+    const fetchTimeoutId = setTimeout(() => {
+      if (requestId === requestIdRef.current) controller.abort()
+    }, FETCH_TIMEOUT_MS)
+    const stillCurrent = () => requestId === requestIdRef.current
     
     setLoading(true)
     setError(null)
     
     try {
-      // Get auth token from Supabase (safe against lock timeouts / undefined data)
-      const { data, error: sessionError } = await supabase.auth.getSession()
-      if (sessionError) {
-        console.warn('[useCategories] getSession warning:', sessionError.message)
-      }
-      const token = data?.session?.access_token
+      const token = await withTimeout(getClientAccessToken(), AUTH_TIMEOUT_MS)
+      if (!stillCurrent()) return
+
       if (!token) {
-        // Public routes (e.g. /auth/login): no session yet — skip fetch, no error
+        // Public routes (e.g. /auth/login): no session yet — skip fetch, no error.
+        // Leave hasLoadedRef false so a later sign-in can load for real.
         setCategories([])
         setError(null)
         return
@@ -110,6 +142,7 @@ export function useCategories(): UseCategoriesReturn {
         signal: controller.signal,
         headers
       })
+      if (!stillCurrent()) return
       
       if (!response.ok) {
         const errorText = await response.text().catch(() => 'Unknown error')
@@ -128,14 +161,17 @@ export function useCategories(): UseCategoriesReturn {
         hourly_rate: cat.hourly_rate ?? cat.hourly_rate_usd ?? 0,
         hourly_rate_usd: cat.hourly_rate_usd ?? cat.hourly_rate ?? 0
       }))
-      
+
+      if (!stillCurrent()) return
       setCategories(normalizedCategories)
       hasLoadedRef.current = true
     } catch (err) {
+      if (!stillCurrent()) return
       if (isAbortLikeError(err)) {
-        // Request was cancelled: clear loading so this instance never stays stuck
-        setLoading(false)
-        loadingRef.current = null
+        // Timed out or the auth lock never released. Leave a retryable error
+        // instead of spinning on "Loading..." forever.
+        setError('Could not load categories. Try again.')
+        hasLoadedRef.current = true
         return
       }
       
@@ -144,8 +180,13 @@ export function useCategories(): UseCategoriesReturn {
       // Even on error, mark as attempted so we don't retry infinitely
       hasLoadedRef.current = true
     } finally {
-      setLoading(false)
-      loadingRef.current = null
+      clearTimeout(fetchTimeoutId)
+      if (stillCurrent()) {
+        setLoading(false)
+        if (loadingRef.current === controller) {
+          loadingRef.current = null
+        }
+      }
     }
   }, [])
 
@@ -157,9 +198,7 @@ export function useCategories(): UseCategoriesReturn {
     setError(null)
     
     try {
-      // Get auth token from Supabase
-      const { data: sessionData } = await supabase.auth.getSession()
-      const token = sessionData?.session?.access_token
+      const token = await getClientAccessToken()
       
       if (!token) {
         throw new Error('Authentication required. Please sign in.')
@@ -484,26 +523,34 @@ export function useCategories(): UseCategoriesReturn {
     }
   }, [loadCategories])
 
-  // After sign-in, fetch categories (TimerContext mounts before login completes)
+  // After sign-in, fetch categories (TimerContext mounts before login completes).
+  // Defer the reload: this callback is awaited while the auth client holds its
+  // process lock. Calling getSession() inline deadlocks that lock.
   useEffect(() => {
     const {
       data: { subscription },
     } = supabase.auth.onAuthStateChange((event, session) => {
-      if (event === 'SIGNED_IN' && session?.access_token) {
-        loadCategories()
-      }
       if (event === 'SIGNED_OUT') {
         setCategories([])
         setError(null)
         hasLoadedRef.current = false
+        return
+      }
+      if ((event === 'SIGNED_IN' || event === 'INITIAL_SESSION') && session?.access_token) {
+        setTimeout(() => {
+          if (hasLoadedRef.current && categoriesCountRef.current > 0) return
+          void loadCategories()
+        }, 0)
       }
     })
     return () => subscription.unsubscribe()
   }, [loadCategories])
 
-  // Cleanup on unmount
+  // Cleanup on unmount. Invalidate the request first so the aborted fetch
+  // does not setState after the component is gone.
   useEffect(() => {
     return () => {
+      requestIdRef.current += 1
       if (loadingRef.current) {
         loadingRef.current.abort()
       }

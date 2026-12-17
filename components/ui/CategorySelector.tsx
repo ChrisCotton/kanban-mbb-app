@@ -177,6 +177,11 @@ const CategorySelector: React.FC<CategorySelectorProps> = ({
               <div className="animate-spin w-3 h-3 border border-gray-400 border-t-transparent rounded-full mr-1"></div>
               Loading...
             </>
+          ) : loadError ? (
+            <>
+              <span className="mr-1">⚠️</span>
+              Couldn&apos;t load
+            </>
           ) : selectedCategory ? (
             <>
               <span className="mr-1">{getCategoryIcon(selectedCategory.name)}</span>

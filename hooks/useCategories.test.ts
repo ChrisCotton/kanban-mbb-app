@@ -75,7 +75,19 @@ describe('useCategories Hook', () => {
   })
 
   afterEach(() => {
+    jest.useRealTimers()
     jest.clearAllMocks()
+    ;(window.localStorage.getItem as jest.Mock).mockReset()
+    const { supabase } = jest.requireMock('../lib/supabase') as {
+      supabase: { auth: { getSession: jest.Mock } }
+    }
+    supabase.auth.getSession.mockReset()
+    supabase.auth.getSession.mockImplementation(() =>
+      Promise.resolve({
+        data: { session: { access_token: 'test-token' } },
+        error: null,
+      })
+    )
   })
 
   it('should load categories on mount', async () => {
@@ -347,6 +359,45 @@ describe('useCategories Hook', () => {
     expect(uploadResult.success).toBe(true)
     expect(uploadResult.created).toBe(3)
     expect(uploadResult.errors).toEqual([])
+  })
+
+  it('loads categories from the stored session when getSession never resolves', async () => {
+    const { supabase } = jest.requireMock('../lib/supabase') as {
+      supabase: { auth: { getSession: jest.Mock } }
+    }
+    supabase.auth.getSession.mockImplementation(() => new Promise(() => {}))
+
+    const ref = new URL(process.env.NEXT_PUBLIC_SUPABASE_URL || 'https://test.supabase.co').hostname.split('.')[0]
+    ;(window.localStorage.getItem as jest.Mock).mockImplementation((key: string) => {
+      if (key === `sb-${ref}-auth-token`) {
+        return JSON.stringify({ access_token: 'stored-token' })
+      }
+      return null
+    })
+
+    ;(fetch as jest.Mock).mockResolvedValueOnce({
+      ok: true,
+      json: () => Promise.resolve({ success: true, data: mockCategories })
+    })
+
+    const { result } = renderHook(() => useCategories())
+
+    await waitFor(() => {
+      expect(result.current.loading).toBe(false)
+    })
+
+    expect(result.current.error).toBeNull()
+    expect(result.current.categories).toHaveLength(mockCategories.length)
+    expect(result.current.categories[0].name).toBe('Development')
+    expect(supabase.auth.getSession).not.toHaveBeenCalled()
+    expect(fetch).toHaveBeenCalledWith(
+      '/api/categories',
+      expect.objectContaining({
+        headers: expect.objectContaining({
+          Authorization: 'Bearer stored-token',
+        }),
+      })
+    )
   })
 
   it('should clear errors', async () => {

@@ -16,7 +16,13 @@ import { supabase } from '../../lib/supabase'
 jest.mock('../../lib/supabase', () => ({
   supabase: {
     auth: {
-      getUser: jest.fn()
+      getUser: jest.fn(),
+      getSession: jest.fn(() =>
+        Promise.resolve({ data: { session: null }, error: null })
+      ),
+      onAuthStateChange: jest.fn(() => ({
+        data: { subscription: { unsubscribe: jest.fn() } },
+      })),
     }
   }
 }))
@@ -45,9 +51,13 @@ describe('useCategories - Delete with Proper Auth', () => {
   beforeEach(() => {
     jest.clearAllMocks()
     
-    // Mock successful auth
+    // Mock successful auth. The list load reads the access token, not getUser.
     ;(supabase.auth.getUser as jest.Mock).mockResolvedValue({
       data: { user: mockAuthUser },
+      error: null
+    })
+    ;(supabase.auth.getSession as jest.Mock).mockResolvedValue({
+      data: { session: { access_token: 'test-token', user: mockAuthUser } },
       error: null
     })
   })
