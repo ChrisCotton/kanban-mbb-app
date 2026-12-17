@@ -4,6 +4,27 @@ import { isAbortLikeError } from './is-abort-error'
 /** Shared in-flight getSession so Calendar / Goals / Categories do not stampede the auth lock. */
 let inFlight: Promise<string | null> | null = null
 
+/** getSession() can wait forever when an auth callback still holds the process lock. */
+const GET_SESSION_TIMEOUT_MS = 8_000
+
+function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const id = setTimeout(() => {
+      reject(Object.assign(new Error('getSession timed out'), { name: 'AbortError' }))
+    }, ms)
+    promise.then(
+      (value) => {
+        clearTimeout(id)
+        resolve(value)
+      },
+      (error) => {
+        clearTimeout(id)
+        reject(error)
+      }
+    )
+  })
+}
+
 /**
  * Read the Supabase access token from localStorage.
  * Avoids auth.getSession(), which waits on a process lock that can stall the tab.
@@ -35,7 +56,7 @@ export async function getClientAccessToken(): Promise<string | null> {
 
   inFlight = (async () => {
     try {
-      const { data, error } = await supabase.auth.getSession()
+      const { data, error } = await withTimeout(supabase.auth.getSession(), GET_SESSION_TIMEOUT_MS)
       if (error && !isAbortLikeError(error)) {
         console.warn('[auth] getSession error:', error.message)
       }

@@ -3,6 +3,20 @@ import { render, screen, fireEvent, waitFor } from '@testing-library/react'
 import '@testing-library/jest-dom'
 import CategorySelector from './CategorySelector'
 
+const mockGetSession = jest.fn()
+
+jest.mock('../../lib/supabase', () => ({
+  supabase: {
+    auth: {
+      getSession: (...args: unknown[]) => mockGetSession(...args),
+      getUser: jest.fn(),
+      onAuthStateChange: jest.fn(() => ({
+        data: { subscription: { unsubscribe: jest.fn() } },
+      })),
+    },
+  },
+}))
+
 // Mock fetch globally
 global.fetch = jest.fn()
 
@@ -33,7 +47,12 @@ const mockCategories = [
 describe('CategorySelector', () => {
   beforeEach(() => {
     // Reset fetch mock before each test
-    (fetch as jest.Mock).mockClear()
+    (fetch as jest.Mock).mockReset()
+    mockGetSession.mockReset()
+    mockGetSession.mockResolvedValue({
+      data: { session: { access_token: 'test-token' } },
+      error: null,
+    })
   })
 
   afterEach(() => {
@@ -50,16 +69,18 @@ describe('CategorySelector', () => {
     return render(<CategorySelector {...defaultProps} />)
   }
 
-  it('renders with default state', () => {
+  it('renders with default state', async () => {
     (fetch as jest.Mock).mockResolvedValueOnce({
       ok: true,
       json: () => Promise.resolve({ success: true, data: mockCategories })
     })
 
     renderCategorySelector()
-    
+
     expect(screen.getByRole('button')).toBeInTheDocument()
-    expect(screen.getByText('No Category Selected')).toBeInTheDocument()
+    await waitFor(() => {
+      expect(screen.getByText('No Category Selected')).toBeInTheDocument()
+    })
   })
 
   it('loads categories on mount', async () => {
@@ -71,7 +92,14 @@ describe('CategorySelector', () => {
     renderCategorySelector()
 
     await waitFor(() => {
-      expect(fetch).toHaveBeenCalledWith('/api/categories')
+      expect(fetch).toHaveBeenCalledWith(
+        '/api/categories',
+        expect.objectContaining({
+          headers: expect.objectContaining({
+            Authorization: 'Bearer test-token',
+          }),
+        })
+      )
     })
   })
 
@@ -93,7 +121,14 @@ describe('CategorySelector', () => {
 
     // Wait for categories to load
     await waitFor(() => {
-      expect(fetch).toHaveBeenCalledWith('/api/categories')
+      expect(fetch).toHaveBeenCalledWith(
+        '/api/categories',
+        expect.objectContaining({
+          headers: expect.objectContaining({
+            Authorization: 'Bearer test-token',
+          }),
+        })
+      )
     })
 
     const triggerButton = screen.getByRole('button')
@@ -116,7 +151,14 @@ describe('CategorySelector', () => {
     renderCategorySelector()
 
     await waitFor(() => {
-      expect(fetch).toHaveBeenCalledWith('/api/categories')
+      expect(fetch).toHaveBeenCalledWith(
+        '/api/categories',
+        expect.objectContaining({
+          headers: expect.objectContaining({
+            Authorization: 'Bearer test-token',
+          }),
+        })
+      )
     })
 
     const triggerButton = screen.getByRole('button')
@@ -138,7 +180,14 @@ describe('CategorySelector', () => {
     renderCategorySelector()
 
     await waitFor(() => {
-      expect(fetch).toHaveBeenCalledWith('/api/categories')
+      expect(fetch).toHaveBeenCalledWith(
+        '/api/categories',
+        expect.objectContaining({
+          headers: expect.objectContaining({
+            Authorization: 'Bearer test-token',
+          }),
+        })
+      )
     })
 
     const triggerButton = screen.getByRole('button')
@@ -177,7 +226,14 @@ describe('CategorySelector', () => {
     renderCategorySelector({ allowNone: true })
 
     await waitFor(() => {
-      expect(fetch).toHaveBeenCalledWith('/api/categories')
+      expect(fetch).toHaveBeenCalledWith(
+        '/api/categories',
+        expect.objectContaining({
+          headers: expect.objectContaining({
+            Authorization: 'Bearer test-token',
+          }),
+        })
+      )
     })
 
     const triggerButton = screen.getByRole('button')
@@ -212,8 +268,13 @@ describe('CategorySelector', () => {
     renderCategorySelector()
 
     await waitFor(() => {
-      expect(screen.getByText(/Error Loading Categories/)).toBeInTheDocument()
       expect(screen.getByText('Network error')).toBeInTheDocument()
+    })
+
+    fireEvent.click(screen.getByRole('button'))
+
+    await waitFor(() => {
+      expect(screen.getByText(/Error Loading Categories/)).toBeInTheDocument()
     })
   })
 
@@ -226,7 +287,14 @@ describe('CategorySelector', () => {
     renderCategorySelector()
 
     await waitFor(() => {
-      expect(fetch).toHaveBeenCalledWith('/api/categories')
+      expect(fetch).toHaveBeenCalledWith(
+        '/api/categories',
+        expect.objectContaining({
+          headers: expect.objectContaining({
+            Authorization: 'Bearer test-token',
+          }),
+        })
+      )
     })
 
     const triggerButton = screen.getByRole('button')
